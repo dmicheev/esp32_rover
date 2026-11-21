@@ -20,11 +20,12 @@ extern WiFiClass WiFi;
 
 #define API_LOG_ENABLED true
 
+// Рулевые сервы - только каналы колёс; каналы 14/15 заняты камерой
 #define SERVO_ID_MIN 0
-#define SERVO_ID_MAX 15
+#define SERVO_ID_MAX (NUM_DRIVE_SERVOS - 1)
 #define SERVO_ANGLE_MIN 0
 #define SERVO_ANGLE_MAX 180
-#define PWM_MIN_VALUE 0
+#define CAMERA_ANGLE_MAX 180
 #define PWM_MAX_VALUE 4095
 #define MOTOR_SPEED_MIN -255
 #define MOTOR_SPEED_MAX 255
@@ -33,74 +34,61 @@ extern WiFiClass WiFi;
 
 WebServer server(HTTP_PORT);
 
-// ===== Вспомогательные функции =====
+// ===== Логирование =====
 
-void api_log(const String& message) {
+static void api_log(const String& message) {
   if (API_LOG_ENABLED) {
     Serial.println("[API] " + message);
   }
 }
 
-void sendJSONResponse(int code, const String& json) {
-  api_log("Response [" + String(code) + "]: " + json);
+// ===== HTTP-ответы =====
+
+static void applyCorsHeaders() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+}
+
+static void sendJSONResponse(int code, const String& json) {
+  api_log("Response [" + String(code) + "]: " + json);
+  applyCorsHeaders();
   server.send(code, "application/json", json);
 }
 
-void sendHTMLResponse(const String& html) {
-  api_log("Sending HTML page (" + String(html.length()) + " bytes)");
-  server.sendHeader("Content-Type", "text/html");
-  server.sendHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-  server.sendHeader("Pragma", "no-cache");
-  server.sendHeader("Expires", "0");
-  server.send(200, "text/html", html);
+// Отправка заполненного JSON-документа со статусом 200
+static void sendJsonDoc(JsonDocument& doc) {
+  String json;
+  serializeJson(doc, json);
+  sendJSONResponse(200, json);
 }
 
-// Проверка наличия и валидности JSON тела запроса
-static bool validateRequestBody(JsonDocument& doc, const String& endpointName) {
+static void sendError(int code, const String& error) {
+  JsonDocument doc;
+  doc["error"] = error;
+  String json;
+  serializeJson(doc, json);
+  sendJSONResponse(code, json);
+}
+
+// ===== Парсинг запросов =====
+
+// Чтение и разбор JSON тела POST-запроса
+static bool readJsonBody(JsonDocument& doc) {
   if (!server.hasArg("plain")) {
-    api_log("ERROR: No data provided");
-    sendJSONResponse(400, "{\"error\":\"No data provided\"}");
+    sendError(400, "No data provided");
     return false;
   }
-  
+
   api_log("Request body: " + server.arg("plain"));
-  
+
   DeserializationError error = deserializeJson(doc, server.arg("plain"));
   if (error) {
     api_log("ERROR: Invalid JSON - " + String(error.c_str()));
-    sendJSONResponse(400, "{\"error\":\"Invalid JSON\"}");
+    sendError(400, "Invalid JSON");
     return false;
   }
-  
-  return true;
-}
 
-// Проверка диапазона значений PWM
-static bool isValidPWM(uint16_t value) {
-  return value <= PWM_MAX_VALUE;
-}
-
-// Проверка диапазона скорости мотора
-static bool isValidMotorSpeed(int speed) {
-  return speed >= MOTOR_SPEED_MIN && speed <= MOTOR_SPEED_MAX;
-}
-
-// Проверка и установка скорости мотора с валидацией
-static bool setMotorIfValid(const JsonDocument& doc, const char* motorName, 
-                           int speed, void (*setSpeedFunc)(int)) {
-  if (doc[motorName].is<int>()) {
-    if (!isValidMotorSpeed(speed)) {
-      api_log("ERROR: Invalid " + String(motorName) + " speed: " + String(speed));
-      sendJSONResponse(400, "{\"error\":\"Invalid " + String(motorName) + 
-                 " speed (must be -255 to 255)\"}");
-      return false;
-    }
-    api_log("Motor " + String(motorName) + " speed: " + String(speed));
-    setSpeedFunc(speed);
-  }
   return true;
 }
 
@@ -108,68 +96,65 @@ static bool setMotorIfValid(const JsonDocument& doc, const char* motorName,
 
 void handleStatus() {
   api_log("GET /api/status");
-  
+
   JsonDocument doc;
   doc["status"] = "ok";
   doc["ip"] = WiFi.localIP();
-  doc["servos_count"] = 4;
-  
-  String response;
-  serializeJson(doc, response);
-  sendJSONResponse(200, response);
+  doc["servos_count"] = NUM_DRIVE_SERVOS;
+
+  sendJsonDoc(doc);
 }
 
 void handleGetServos() {
   api_log("GET /api/servo");
-  
+
   JsonDocument doc;
   JsonArray servos = doc["servos"].to<JsonArray>();
-  
-  for (int i = 0; i < 4; i++) {
+
+  for (int i = 0; i < NUM_DRIVE_SERVOS; i++) {
     JsonObject servo = servos.add<JsonObject>();
     servo["id"] = i;
     servo["angle"] = servo_getAngle(i);
   }
-  
-  String response;
-  serializeJson(doc, response);
-  sendJSONResponse(200, response);
+
+  sendJsonDoc(doc);
 }
 
 void handleSetServo() {
   api_log("POST /api/servo");
-  
+
   JsonDocument doc;
-  if (!validateRequestBody(doc, "servo")) return;
-  
+  if (!readJsonBody(doc)) return;
+
   int id = doc["id"] | -1;
   int angle = doc["angle"] | -1;
-  
+
   api_log("Servo ID: " + String(id) + ", Angle: " + String(angle));
-  
+
   if (id < SERVO_ID_MIN || id > SERVO_ID_MAX) {
-    api_log("ERROR: Invalid servo ID: " + String(id));
-    sendJSONResponse(400, "{\"error\":\"Invalid servo ID\"}");
+    sendError(400, "Invalid servo ID (must be " + String(SERVO_ID_MIN) + "-" + String(SERVO_ID_MAX) + ")");
     return;
   }
-  
+
   if (angle < SERVO_ANGLE_MIN || angle > SERVO_ANGLE_MAX) {
-    api_log("ERROR: Invalid angle: " + String(angle));
-    sendJSONResponse(400, "{\"error\":\"Invalid angle (must be 0-180)\"}");
+    sendError(400, "Invalid angle (must be 0-180)");
     return;
   }
-  
+
   servo_setAngle(id, angle);
-  api_log("Servo " + String(id) + " set to " + String(angle) + "°");
-  
+
+  // Возвращаем фактический угол: ход рулевых зажимается до 20-160
+  uint16_t actualAngle = servo_getAngle(id);
+  if (actualAngle != angle) {
+    api_log("Servo " + String(id) + ": angle clamped to " + String(actualAngle) + " (hardware range 20-160)");
+  }
+
   JsonDocument response;
   response["success"] = true;
   response["servo"] = id;
-  response["angle"] = angle;
-  
-  String jsonResponse;
-  serializeJson(response, jsonResponse);
-  sendJSONResponse(200, jsonResponse);
+  response["angle"] = actualAngle;
+
+  sendJsonDoc(response);
 }
 
 // ===== API для управления камерой =====
@@ -184,37 +169,32 @@ void handleGetCamera() {
   doc["pan_angle"] = panAngle;
   doc["tilt_angle"] = tiltAngle;
 
-  String response;
-  serializeJson(doc, response);
-  sendJSONResponse(200, response);
+  sendJsonDoc(doc);
 }
 
 void handleSetCameraAngle() {
   api_log("POST /api/camera/angle");
 
   JsonDocument doc;
-  if (!validateRequestBody(doc, "camera angle")) return;
+  if (!readJsonBody(doc)) return;
 
-  uint16_t panAngle = doc["pan_angle"] | 90;
-  uint16_t tiltAngle = doc["tilt_angle"] | 90;
+  int panAngle = doc["pan_angle"] | 90;
+  int tiltAngle = doc["tilt_angle"] | 90;
 
-  if (panAngle > 180 || tiltAngle > 180) {
-    api_log("ERROR: Invalid angle values (must be 0-180)");
-    sendJSONResponse(400, "{\"error\":\"Invalid angle (must be 0-180)\"}");
+  if (panAngle < 0 || panAngle > CAMERA_ANGLE_MAX || tiltAngle < 0 || tiltAngle > CAMERA_ANGLE_MAX) {
+    sendError(400, "Invalid angle (must be 0-180)");
     return;
   }
 
   camera_setAngle(panAngle, tiltAngle);
-  api_log("Camera set: PAN=" + String(panAngle) + "°, TILT=" + String(tiltAngle) + "°");
+  api_log("Camera set: PAN=" + String(panAngle) + ", TILT=" + String(tiltAngle));
 
   JsonDocument response;
   response["success"] = true;
   response["pan_angle"] = panAngle;
   response["tilt_angle"] = tiltAngle;
 
-  String jsonResponse;
-  serializeJson(response, jsonResponse);
-  sendJSONResponse(200, jsonResponse);
+  sendJsonDoc(response);
 }
 
 // Для обратной совместимости - PWM endpoint
@@ -228,23 +208,20 @@ void handleGetCameraPWM() {
   doc["pan_pwm"] = panPWM;
   doc["tilt_pwm"] = tiltPWM;
 
-  String response;
-  serializeJson(doc, response);
-  sendJSONResponse(200, response);
+  sendJsonDoc(doc);
 }
 
 void handleSetCameraPWM() {
   api_log("POST /api/camera/pwm");
 
   JsonDocument doc;
-  if (!validateRequestBody(doc, "camera pwm")) return;
+  if (!readJsonBody(doc)) return;
 
-  uint16_t panPWM = doc["pan_pwm"] | 1435;
-  uint16_t tiltPWM = doc["tilt_pwm"] | 1435;
+  int panPWM = doc["pan_pwm"] | 1435;
+  int tiltPWM = doc["tilt_pwm"] | 1435;
 
-  if (panPWM > 4095 || tiltPWM > 4095) {
-    api_log("ERROR: Invalid PWM values");
-    sendJSONResponse(400, "{\"error\":\"Invalid PWM values (must be 0-4095)\"}");
+  if (panPWM < 0 || panPWM > PWM_MAX_VALUE || tiltPWM < 0 || tiltPWM > PWM_MAX_VALUE) {
+    sendError(400, "Invalid PWM values (must be 0-4095)");
     return;
   }
 
@@ -256,63 +233,74 @@ void handleSetCameraPWM() {
   response["pan_pwm"] = panPWM;
   response["tilt_pwm"] = tiltPWM;
 
-  String jsonResponse;
-  serializeJson(response, jsonResponse);
-  sendJSONResponse(200, jsonResponse);
+  sendJsonDoc(response);
 }
 
 // ===== API для управления моторами =====
 
 void handleGetMotors() {
   api_log("GET /api/motor");
-  
+
   JsonDocument doc;
   doc["motorA"] = motor_getSpeedA();
   doc["motorB"] = motor_getSpeedB();
   doc["motorC"] = motor_getSpeedC();
   doc["motorD"] = motor_getSpeedD();
-  
-  String response;
-  serializeJson(doc, response);
-  sendJSONResponse(200, response);
+
+  sendJsonDoc(doc);
 }
 
 void handleSetMotor() {
   api_log("POST /api/motor");
-  
+
   JsonDocument doc;
-  if (!validateRequestBody(doc, "motor")) return;
-  
-  if (!setMotorIfValid(doc, "motorA", doc["motorA"], motor_setSpeedA)) return;
-  if (!setMotorIfValid(doc, "motorB", doc["motorB"], motor_setSpeedB)) return;
-  if (!setMotorIfValid(doc, "motorC", doc["motorC"], motor_setSpeedC)) return;
-  if (!setMotorIfValid(doc, "motorD", doc["motorD"], motor_setSpeedD)) return;
-  
+  if (!readJsonBody(doc)) return;
+
+  // Сначала валидируем все поля, потом применяем - чтобы не было частичного состояния
+  const char* motorNames[MOTOR_COUNT] = {"motorA", "motorB", "motorC", "motorD"};
+  int requestedSpeeds[MOTOR_COUNT] = {0, 0, 0, 0};
+  bool present[MOTOR_COUNT] = {false, false, false, false};
+
+  for (int i = 0; i < MOTOR_COUNT; i++) {
+    if (doc[motorNames[i]].is<int>()) {
+      requestedSpeeds[i] = doc[motorNames[i]];
+      present[i] = true;
+
+      if (requestedSpeeds[i] < MOTOR_SPEED_MIN || requestedSpeeds[i] > MOTOR_SPEED_MAX) {
+        api_log("ERROR: Invalid " + String(motorNames[i]) + " speed: " + String(requestedSpeeds[i]));
+        sendError(400, "Invalid " + String(motorNames[i]) + " speed (must be -255 to 255)");
+        return;
+      }
+      api_log("Motor " + String(motorNames[i]) + " speed: " + String(requestedSpeeds[i]));
+    }
+  }
+
+  motor_setSpeedA(requestedSpeeds[0]);
+  motor_setSpeedB(requestedSpeeds[1]);
+  motor_setSpeedC(requestedSpeeds[2]);
+  motor_setSpeedD(requestedSpeeds[3]);
+
   JsonDocument response;
   response["success"] = true;
   response["motorA"] = motor_getSpeedA();
   response["motorB"] = motor_getSpeedB();
   response["motorC"] = motor_getSpeedC();
   response["motorD"] = motor_getSpeedD();
-  
-  String jsonResponse;
-  serializeJson(response, jsonResponse);
-  sendJSONResponse(200, jsonResponse);
+
+  sendJsonDoc(response);
 }
 
 void handleStopMotors() {
   api_log("POST /api/motor/stop");
-  
+
   motor_stopAll();
   api_log("All motors stopped");
-  
+
   JsonDocument response;
   response["success"] = true;
   response["message"] = "All motors stopped";
-  
-  String jsonResponse;
-  serializeJson(response, jsonResponse);
-  sendJSONResponse(200, jsonResponse);
+
+  sendJsonDoc(response);
 }
 
 // ===== Маршруты UI =====
@@ -336,18 +324,16 @@ void handleMainJS() {
 
 void handleOptions() {
   api_log("OPTIONS (CORS preflight)");
-  server.sendHeader("Access-Control-Allow-Origin", "*");
-  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  applyCorsHeaders();
   server.send(204);
 }
 
 void handleNotFound() {
   String message = "Not Found: " + String(server.method()) + " " + server.uri();
   api_log(message);
-  
+
   if (server.uri().startsWith("/api/")) {
-    sendJSONResponse(404, "{\"error\":\"Endpoint not found\"}");
+    sendError(404, "Endpoint not found");
   } else {
     server.send(404, "text/plain", "404 Not Found");
   }
@@ -357,21 +343,21 @@ void handleNotFound() {
 
 void api_init() {
   Serial.println("\n=== API Initialization ===");
-  
+
   // Маршруты UI
   server.on("/", HTTP_GET, handleRoot);
   server.on("/joystick.js", HTTP_GET, handleJoystickJS);
   server.on("/style.css", HTTP_GET, handleStyleCSS);
   server.on("/main.js", HTTP_GET, handleMainJS);
-  
+
   // OTA маршруты
   apiota_init(server);
-  
+
   // Маршруты API
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/servo", HTTP_GET, handleGetServos);
   server.on("/api/servo", HTTP_POST, handleSetServo);
-  
+
   // Маршруты для управления камерой
   server.on("/api/camera", HTTP_GET, handleGetCamera);
   server.on("/api/camera/angle", HTTP_POST, handleSetCameraAngle);
@@ -382,10 +368,10 @@ void api_init() {
   server.on("/api/motor", HTTP_GET, handleGetMotors);
   server.on("/api/motor", HTTP_POST, handleSetMotor);
   server.on("/api/motor/stop", HTTP_POST, handleStopMotors);
-  
+
   // Обработчик неизвестных маршрутов
   server.onNotFound(handleNotFound);
-  
+
   server.begin();
   Serial.println("HTTP server started on port " + String(HTTP_PORT));
 }

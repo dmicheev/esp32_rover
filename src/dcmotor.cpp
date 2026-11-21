@@ -7,7 +7,6 @@
 
 #define MOTOR_SPEED_MIN -255
 #define MOTOR_SPEED_MAX 255
-#define MOTOR_COUNT 4
 
 // ===== Структуры данных =====
 
@@ -32,82 +31,61 @@ static MotorState motors[MOTOR_COUNT] = {
 
 // ===== Вспомогательные функции =====
 
-// Установка скорости для одного мотора
-static void setMotorSpeed(MotorState& motor, int speed) {
+// Установка ШИМ на пины одного мотора по знаку скорости
+static void applyMotorSpeed(const MotorState& motor, int speed) {
   speed = constrain(speed, MOTOR_SPEED_MIN, MOTOR_SPEED_MAX);
-  
+
   if (speed > 0) {
     analogWrite(motor.pins.pinA, speed);
     analogWrite(motor.pins.pinB, 0);
   } else if (speed < 0) {
     analogWrite(motor.pins.pinA, 0);
-    analogWrite(motor.pins.pinB, abs(speed));
+    analogWrite(motor.pins.pinB, -speed);
   } else {
     analogWrite(motor.pins.pinA, 0);
     analogWrite(motor.pins.pinB, 0);
   }
 }
 
-// Вывод информации о скорости мотора
-static void printMotorSpeed(const char* motorName, int speed) {
-  Serial.print("Motor ");
-  Serial.print(motorName);
-  Serial.print(" speed: ");
-  Serial.println(speed);
+// Установка скорости мотора по индексу (0=A .. 3=D)
+static void setMotorSpeedAt(int index, int speed) {
+  if (index < 0 || index >= MOTOR_COUNT) return;
+  motors[index].speed = constrain(speed, MOTOR_SPEED_MIN, MOTOR_SPEED_MAX);
+  applyMotorSpeed(motors[index], speed);
+  Serial.printf("Motor %c speed: %d\n", 'A' + index, motors[index].speed);
+}
+
+static int getMotorSpeedAt(int index) {
+  return (index >= 0 && index < MOTOR_COUNT) ? motors[index].speed : 0;
 }
 
 // ===== Публичные функции =====
 
 void dc_init() {
-  const char* motorNames[] = {"A", "B", "C", "D"};
-  
   for (int i = 0; i < MOTOR_COUNT; i++) {
     pinMode(motors[i].pins.pinA, OUTPUT);
     pinMode(motors[i].pins.pinB, OUTPUT);
   }
-  
+
   motor_stopAll();
   Serial.println("DC motors initialized (A, B, C, D)");
 }
 
-void dc_loop() {
-  // Резерв для будущей логики автоматического управления
-}
+void motor_setSpeedA(int speed) { setMotorSpeedAt(0, speed); }
+void motor_setSpeedB(int speed) { setMotorSpeedAt(1, speed); }
+void motor_setSpeedC(int speed) { setMotorSpeedAt(2, speed); }
+void motor_setSpeedD(int speed) { setMotorSpeedAt(3, speed); }
 
-void motor_setSpeedA(int speed) {
-  motors[0].speed = speed;
-  setMotorSpeed(motors[0], speed);
-  printMotorSpeed("A", speed);
-}
-
-void motor_setSpeedB(int speed) {
-  motors[1].speed = speed;
-  setMotorSpeed(motors[1], speed);
-  printMotorSpeed("B", speed);
-}
-
-void motor_setSpeedC(int speed) {
-  motors[2].speed = speed;
-  setMotorSpeed(motors[2], speed);
-  printMotorSpeed("C", speed);
-}
-
-void motor_setSpeedD(int speed) {
-  motors[3].speed = speed;
-  setMotorSpeed(motors[3], speed);
-  printMotorSpeed("D", speed);
-}
-
-int motor_getSpeedA() { return motors[0].speed; }
-int motor_getSpeedB() { return motors[1].speed; }
-int motor_getSpeedC() { return motors[2].speed; }
-int motor_getSpeedD() { return motors[3].speed; }
+int motor_getSpeedA() { return getMotorSpeedAt(0); }
+int motor_getSpeedB() { return getMotorSpeedAt(1); }
+int motor_getSpeedC() { return getMotorSpeedAt(2); }
+int motor_getSpeedD() { return getMotorSpeedAt(3); }
 
 void motor_stopAll() {
   for (int i = 0; i < MOTOR_COUNT; i++) {
     motors[i].speed = 0;
-    analogWrite(motors[i].pins.pinA, LOW);
-    analogWrite(motors[i].pins.pinB, LOW);
+    analogWrite(motors[i].pins.pinA, 0);
+    analogWrite(motors[i].pins.pinB, 0);
   }
   Serial.println("All motors stopped (A, B, C, D)");
 }

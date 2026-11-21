@@ -8,9 +8,6 @@
 // Инициализация файловой системы
 bool ui_init();
 
-// Получение HTML страницы из файловой системы (устарело, использовать ui_serveIndex)
-String getUIHTML();
-
 // Проверка наличия файла
 bool ui_fileExists(const String& path);
 

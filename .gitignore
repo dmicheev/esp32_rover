@@ -9,3 +9,7 @@ include/config.h
 
 # OTA сборка
 ota_builds/
+
+# macOS и служебные артефакты инструментов
+.DS_Store
+.kilocode/

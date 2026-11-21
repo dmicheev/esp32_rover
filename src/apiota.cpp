@@ -17,6 +17,7 @@
 
 extern WebServer server;
 static bool otaUpdateSuccess = false;
+static bool otaRejected = false;
 static String otaErrorMessage = "";
 static unsigned long otaStartTime = 0;
 static size_t otaTotalBytesWritten = 0;
@@ -67,6 +68,7 @@ void handleOtaUpload() {
 
   if (upload.status == UPLOAD_FILE_START) {
     otaUpdateSuccess = false;
+    otaRejected = false;
     otaErrorMessage = "";
     otaStartTime = millis();
     otaTotalBytesWritten = 0;
@@ -82,6 +84,7 @@ void handleOtaUpload() {
     if (upload.totalSize > OTA_MAX_FILE_SIZE) {
       apiota_log("ERROR: File too large: " + String(upload.totalSize) + " bytes (max: " + String(OTA_MAX_FILE_SIZE) + ")");
       otaErrorMessage = "File too large";
+      otaRejected = true;
       return;
     }
     
@@ -91,6 +94,7 @@ void handleOtaUpload() {
     if (!update) {
       apiota_log("ERROR: No OTA update partition found");
       otaErrorMessage = "No OTA partition";
+      otaRejected = true;
       return;
     }
     
@@ -109,12 +113,16 @@ void handleOtaUpload() {
       apiota_log("ERROR: Update.begin() failed - " + String(Update.errorString()));
       apiota_log("Error code: " + String(Update.getError()));
       otaErrorMessage = "Update.begin() failed: " + String(Update.errorString());
+      otaRejected = true;
       return;
     }
     
     apiota_log("Update.begin() successful");
   }
   else if (upload.status == UPLOAD_FILE_WRITE) {
+    // Загрузка была отклонена на этапе START - игнорируем чанки
+    if (otaRejected) return;
+
     otaChunkCount++;
     int written = Update.write(upload.buf, upload.currentSize);
     otaTotalBytesWritten += written;
@@ -136,6 +144,9 @@ void handleOtaUpload() {
     }
   }
   else if (upload.status == UPLOAD_FILE_END) {
+    // Загрузка была отклонена - первая ошибка уже сохранена
+    if (otaRejected) return;
+
     unsigned long elapsedTime = millis() - otaStartTime;
     float speedKBps = (otaTotalBytesWritten / 1024.0) / (elapsedTime / 1000.0);
     

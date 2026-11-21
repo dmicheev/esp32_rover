@@ -3,16 +3,13 @@
 
 #include <Arduino.h>
 
-// Инициализация WiFi
+// Инициализация WiFi (STA)
 void wifi_init();
-
-// Обработка WiFi событий (должна вызываться в loop)
-void wifi_loop();
 
 // Проверка подключения WiFi
 bool wifi_isConnected();
 
-// Получение IP адреса
+// Получение IP адреса (STA)
 String wifi_getIP();
 
 #endif

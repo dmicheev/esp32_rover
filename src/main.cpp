@@ -4,7 +4,7 @@
 #include "api.h"
 #include "servo.h"
 #include "dcmotor.h"
-#include "lidar.h"
+//#include "lidar.h"
 #include "ui.h"
 
 // ===== Константы =====
@@ -28,7 +28,7 @@ void setup() {
   api_init();
   servo_init();
   dc_init();
-  lidar_init();
+  //lidar_init();
 
   Serial.println("\n✓ All systems initialized");
   Serial.print("Total initialization took ");
@@ -38,8 +38,7 @@ void setup() {
 }
 
 void loop() {
-  wifi_loop();
   api_loop();
-  lidar_loop();
+  //lidar_loop();
   delay(LOOP_DELAY_MS);
 }

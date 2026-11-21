@@ -40,23 +40,6 @@ bool ui_init() {
   return true;
 }
 
-String getUIHTML() {
-  File file = LittleFS.open("/index.html", "r");
-
-  if (!file) {
-    Serial.println("ERROR: Failed to open index.html");
-    return String("<html><body><h1>Error: File not found</h1></body></html>");
-  }
-
-  String html = "";
-  while (file.available()) {
-    html += file.readString();
-  }
-
-  file.close();
-  return html;
-}
-
 bool ui_fileExists(const String& path) {
   return LittleFS.exists(path);
 }
