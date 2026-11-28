@@ -15,6 +15,7 @@ extern WiFiClass WiFi;
 #include "ui.h"
 #include "rwifi.h"
 #include "apiota.h"
+#include "pca9685.h"
 
 #include <esp_system.h>
 
@@ -125,9 +126,9 @@ void handleStatus() {
   doc["free_heap"] = ESP.getFreeHeap();
   doc["reset_reason"] = api_resetReason();
   // Диагностика I2C: сервы создают шум на шине, тут видно её состояние
-  doc["i2c_error_count"] = servo_getI2cErrorCount();
-  doc["i2c_recoveries"] = servo_getI2cRecoveries();
-  doc["i2c_max_write_us"] = servo_getI2cMaxWriteUs();
+  doc["i2c_error_count"] = pca_getI2cErrorCount();
+  doc["i2c_recoveries"] = pca_getI2cRecoveries();
+  doc["i2c_max_write_us"] = pca_getI2cMaxWriteUs();
 
   sendJsonDoc(doc);
 }

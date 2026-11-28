@@ -21,11 +21,6 @@ void servo_setAngle(uint8_t servoNum, uint16_t angle);
 // Получение фактического (после зажатия) угла сервопривода
 uint16_t servo_getAngle(uint8_t servoNum);
 
-// Диагностика I2C-шины (видна в /api/status)
-uint32_t servo_getI2cErrorCount();
-uint32_t servo_getI2cRecoveries();
-uint32_t servo_getI2cMaxWriteUs();
-
 // ===== Функции для управления камерой (SG92R 180°) =====
 
 // Установка угла камеры (Pan/Tilt) в градусах (0-180)
