@@ -6,10 +6,16 @@
 // Инициализация WiFi (STA)
 void wifi_init();
 
-// Проверка подключения WiFi
+// Периодическая проверка и автопереподключение (вызывать в loop)
+void wifi_loop();
+
+// Проверка подключения WiFi (живой статус, не только результат init)
 bool wifi_isConnected();
 
 // Получение IP адреса (STA)
 String wifi_getIP();
+
+// Уровень сигнала WiFi (dBm)
+int wifi_getRSSI();
 
 #endif

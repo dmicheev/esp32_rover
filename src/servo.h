@@ -10,12 +10,21 @@
 // Инициализация сервоприводов
 void servo_init();
 
+// Плавное применение углов - защита от броска тока (вызывать из loop()).
+// Рулевые 200°/с, камера 100°/с; серва не дёргается на максимальной скорости.
+void servo_loop();
+
 // Установка угла сервопривода (для API)
 // Аппаратный ход зажимается в диапазон, см. SERVO_ANGLE_MIN/MAX в servo.cpp
 void servo_setAngle(uint8_t servoNum, uint16_t angle);
 
 // Получение фактического (после зажатия) угла сервопривода
 uint16_t servo_getAngle(uint8_t servoNum);
+
+// Диагностика I2C-шины (видна в /api/status)
+uint32_t servo_getI2cErrorCount();
+uint32_t servo_getI2cRecoveries();
+uint32_t servo_getI2cMaxWriteUs();
 
 // ===== Функции для управления камерой (SG92R 180°) =====
 

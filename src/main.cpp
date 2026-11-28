@@ -21,6 +21,10 @@ void setup() {
   Serial.println("   ESP32-S3 Robot Controller v2.0");
   Serial.println("========================================\n");
 
+  // Причина последнего сброса: "brownout" = просадка питания
+  Serial.print("Reset reason: ");
+  Serial.println(api_resetReason());
+
   unsigned long totalStart = millis();
 
   ui_init();
@@ -38,6 +42,9 @@ void setup() {
 }
 
 void loop() {
+  wifi_loop();
+  motor_loop();
+  servo_loop();
   api_loop();
   //lidar_loop();
   delay(LOOP_DELAY_MS);

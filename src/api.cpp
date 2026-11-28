@@ -16,6 +16,8 @@ extern WiFiClass WiFi;
 #include "rwifi.h"
 #include "apiota.h"
 
+#include <esp_system.h>
+
 // ===== Константы =====
 
 #define API_LOG_ENABLED true
@@ -94,6 +96,21 @@ static bool readJsonBody(JsonDocument& doc) {
 
 // ===== Обработчики REST API =====
 
+// Причина последнего сброса: brownout = просадка питания, panic/wdt = софтверная проблема
+String api_resetReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_BROWNOUT:  return "brownout";
+    case ESP_RST_POWERON:   return "poweron";
+    case ESP_RST_SW:        return "software";
+    case ESP_RST_PANIC:     return "panic";
+    case ESP_RST_TASK_WDT:  return "task_wdt";
+    case ESP_RST_INT_WDT:   return "int_wdt";
+    case ESP_RST_WDT:       return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    default:                return "unknown";
+  }
+}
+
 void handleStatus() {
   api_log("GET /api/status");
 
@@ -101,6 +118,16 @@ void handleStatus() {
   doc["status"] = "ok";
   doc["ip"] = WiFi.localIP();
   doc["servos_count"] = NUM_DRIVE_SERVOS;
+  // Диагностика: питание/WiFi. brownout в reset_reason = просадка питания
+  doc["wifi_connected"] = wifi_isConnected();
+  doc["rssi"] = wifi_getRSSI();
+  doc["uptime_ms"] = millis();
+  doc["free_heap"] = ESP.getFreeHeap();
+  doc["reset_reason"] = api_resetReason();
+  // Диагностика I2C: сервы создают шум на шине, тут видно её состояние
+  doc["i2c_error_count"] = servo_getI2cErrorCount();
+  doc["i2c_recoveries"] = servo_getI2cRecoveries();
+  doc["i2c_max_write_us"] = servo_getI2cMaxWriteUs();
 
   sendJsonDoc(doc);
 }
@@ -256,15 +283,17 @@ void handleSetMotor() {
   JsonDocument doc;
   if (!readJsonBody(doc)) return;
 
-  // Сначала валидируем все поля, потом применяем - чтобы не было частичного состояния
+  // Частичная команда: отсутствующие поля НЕ трогаем - мотор продолжает крутиться
+  // с текущей скоростью. Сначала валидируем все указанные поля, потом применяем -
+  // чтобы не было частичного состояния при ошибке валидации.
   const char* motorNames[MOTOR_COUNT] = {"motorA", "motorB", "motorC", "motorD"};
-  int requestedSpeeds[MOTOR_COUNT] = {0, 0, 0, 0};
-  bool present[MOTOR_COUNT] = {false, false, false, false};
+  int requestedSpeeds[MOTOR_COUNT] = {
+    motor_getSpeedA(), motor_getSpeedB(), motor_getSpeedC(), motor_getSpeedD()
+  };
 
   for (int i = 0; i < MOTOR_COUNT; i++) {
     if (doc[motorNames[i]].is<int>()) {
       requestedSpeeds[i] = doc[motorNames[i]];
-      present[i] = true;
 
       if (requestedSpeeds[i] < MOTOR_SPEED_MIN || requestedSpeeds[i] > MOTOR_SPEED_MAX) {
         api_log("ERROR: Invalid " + String(motorNames[i]) + " speed: " + String(requestedSpeeds[i]));

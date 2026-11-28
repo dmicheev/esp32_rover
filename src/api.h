@@ -9,4 +9,7 @@ void api_init();
 // Обработка клиентских запросов (должна вызываться в loop)
 void api_loop();
 
+// Причина последнего сброса ESP32 (например "brownout" при просадке питания)
+String api_resetReason();
+
 #endif
