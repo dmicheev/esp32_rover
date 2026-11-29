@@ -13,6 +13,7 @@ extern WiFiClass WiFi;
 #include "servo.h"
 #include "dcmotor.h"
 #include "delta2a_lidar.h"
+#include "ws_stream.h"
 #include "ui.h"
 #include "rwifi.h"
 #include "apiota.h"
@@ -140,6 +141,9 @@ void handleStatus() {
   doc["lidar_rps"] = delta2a_getSpeedRps();
   doc["lidar_bytes"] = delta2a_getByteCount();
   doc["lidar_revolutions"] = delta2a_getRevolutionCount();
+  // Диагностика WebSocket-стрима лидара (:81)
+  doc["ws_clients"] = stream_clientCount();
+  doc["ws_sent"] = stream_sentCount();
 
   sendJsonDoc(doc);
 }

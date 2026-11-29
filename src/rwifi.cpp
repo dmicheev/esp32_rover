@@ -32,6 +32,10 @@ void wifi_init() {
 
   wifiConnected = (WiFi.status() == WL_CONNECTED);
   if (wifiConnected) {
+    // Модемный sleep выключаем: WiFi будится между маячками и добавляет рывки
+    // латентности TCP/WebSocket. Для ровера (питание от бортовой сети) экономия
+    // неактуальна, а ровный отклик важнее (старый лидар-проект делал так же).
+    WiFi.setSleep(false);
     Serial.println("\nWiFi connected successfully!");
     Serial.print("IP address: ");
     Serial.println(WiFi.localIP());

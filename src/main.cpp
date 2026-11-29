@@ -5,6 +5,7 @@
 #include "servo.h"
 #include "dcmotor.h"
 #include "delta2a_lidar.h"
+#include "ws_stream.h"
 //#include "lidar.h"
 #include "ui.h"
 
@@ -32,6 +33,7 @@ void setup() {
   ui_init();
   wifi_init();
   api_init();
+  stream_init();  // Задача приёма лидара + WebSocket-стрим оборотов (:81)
   servo_init();
   dc_init();
   //lidar_init();
@@ -44,7 +46,8 @@ void setup() {
 }
 
 void loop() {
-  delta2a_loop(); // Чтение потока лидара: каждый кадр ~150 байт, читать надо часто
+  // delta2a_loop() переехал в задачу lidar_stream (ws_stream.cpp): приём UART
+  // больше не stall-ится вместе с HTTP-обработкой в loop
   wifi_loop();
   motor_loop();
   servo_loop();

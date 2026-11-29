@@ -56,6 +56,13 @@ static uint32_t  s_done_at_ms = 0;            // millis() завершения �
 // Снимок статистики на момент завершения оборота (для стабильного ответа API)
 static float s_done_min_mm = 0, s_done_max_mm = 0;
 
+// Потокобезопасность: приём лидара живёт в задаче стрима (ws_stream.cpp), а
+// done-буфер читается HTTP-обработчиком из loopTask. Публикация оборота и
+// копирование читателем идут под spinlock - держим его только на memcpy точек
+// (~10-40 мкс при типичных 200-800 точках), НЕ на форматирование JSON.
+static portMUX_TYPE s_snapMux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_newRev = false;   // новый оборот готов (сигнал задаче стрима: разослать)
+
 // Статистика
 static uint32_t s_frames_ok = 0, s_cksum_err = 0, s_len_err = 0, s_unknown_cmd = 0;
 static uint32_t s_bytes_uart = 0;
@@ -109,12 +116,15 @@ static void handleMeasure() {
       if (d < minMm) minMm = d;
       if (d > maxMm) maxMm = d;
     }
-    memcpy(s_scan_done, s_scan, s_scan_count * sizeof(ScanPoint)); // в сетевой буфер
+    portENTER_CRITICAL(&s_snapMux);       // публикация оборота для читателей
+    memcpy(s_scan_done, s_scan, s_scan_count * sizeof(ScanPoint));
     s_done_count  = s_scan_count;
     s_done_min_mm = (s_scan_count > 0) ? minMm : 0;
     s_done_max_mm = maxMm;
     s_done_at_ms  = millis();
-    s_scan_count  = 0;
+    portEXIT_CRITICAL(&s_snapMux);
+    s_newRev = true;                      // задача стрима отправит его в WebSocket
+    s_scan_count = 0;
   }
   s_last_start = startAngle;
 
@@ -227,42 +237,96 @@ float    delta2a_getSpeedRps()        { return s_speed_rps; }
 int      delta2a_getRxPin()           { return LIDAR_UART_RX; }
 uint32_t delta2a_getBaud()            { return LIDAR_BAUD; }
 
-bool delta2a_buildScanJson(String& out, size_t maxPoints) {
-  if (s_done_count == 0) return false;
+// ===== JSON оборота (общее ядро для HTTP и WebSocket) =====
+
+// Метаданные оборота - забираются вместе с копией точек под s_snapMux
+struct SnapshotMeta {
+  size_t   count;
+  float    minMm;
+  float    maxMm;
+  uint32_t atMs;
+};
+
+// Формат полного JSON оборота в буфер: заголовок со статистикой + точки с
+// даунсемплингом до maxPoints. pts обязан быть стабильным всё время
+// форматирования: локальная копия (HTTP-путь) или доступ из задачи приёма (WS).
+// Возвращает записанную длину; 0 = нет данных или буфер мал.
+static size_t formatScanJson(char* buf, size_t bufSize, const ScanPoint* pts,
+                             const SnapshotMeta& meta, size_t maxPoints) {
+  if (meta.count == 0) return 0;
 
   // Границы и даунсемплинг: отдаём каждую N-ю точку
   if (maxPoints < 16)  maxPoints = 16;
-  if (maxPoints > 800) maxPoints = 800;   // ~16 КБ JSON - комфортно для WebServer
-  size_t step = (s_done_count + maxPoints - 1) / maxPoints;
+  if (maxPoints > 800) maxPoints = 800;
+  size_t step = (meta.count + maxPoints - 1) / maxPoints;
   if (step == 0) step = 1;
-  const size_t returned = (s_done_count + step - 1) / step;
 
-  // ~20 байт на точку + метаданные; reserve() чтобы не было реаллокаций
-  out.reserve(24 * returned + 512);
   // ВАЖНО: буфер должен вмещать весь заголовок (~300 байт) - иначе snprintf
   // обрежет его и JSON станет невалидным (точки прилипнут к оборванному полю)
-  char buf[384];
-  snprintf(buf, sizeof(buf),
+  size_t off = (size_t)snprintf(buf, bufSize,
            "{\"ready\":true,\"rps\":%.2f,\"min_mm\":%.1f,\"max_mm\":%.1f,"
            "\"points\":%u,\"returned\":%u,\"age_ms\":%lu,"
            "\"revolutions\":%lu,\"bytes_uart\":%lu,\"frames_ok\":%lu,"
            "\"checksum_errors\":%lu,\"length_errors\":%lu,\"unknown_cmds\":%lu,"
            "\"rx_pin\":%d,\"baud\":%lu,\"pts\":[",
-           s_speed_rps, s_done_min_mm, s_done_max_mm,
-           (unsigned)s_done_count, (unsigned)returned,
-           (unsigned long)(millis() - s_done_at_ms),
+           s_speed_rps, meta.minMm, meta.maxMm,
+           (unsigned)meta.count, (unsigned)((meta.count + step - 1) / step),
+           (unsigned long)(millis() - meta.atMs),
            (unsigned long)s_revolutions, (unsigned long)s_bytes_uart,
            (unsigned long)s_frames_ok, (unsigned long)s_cksum_err,
            (unsigned long)s_len_err, (unsigned long)s_unknown_cmd,
            LIDAR_UART_RX, (unsigned long)LIDAR_BAUD);
-  out += buf;
+  if (off == 0 || off >= bufSize) return 0;
 
-  for (size_t i = 0; i < s_done_count; i += step) {
-    snprintf(buf, sizeof(buf), "%s[%.2f,%.1f]",
-             (i == 0) ? "" : ",", s_scan_done[i].angle_deg, s_scan_done[i].dist_mm);
-    out += buf;
+  for (size_t i = 0; i < meta.count; i += step) {
+    if (off + 32 > bufSize) return 0;   // точка + разделитель + "]}": не влезает
+    off += (size_t)snprintf(buf + off, bufSize - off, "%s[%.2f,%.1f]",
+             (i == 0) ? "" : ",", pts[i].angle_deg, pts[i].dist_mm);
   }
+  buf[off++] = ']';
+  buf[off++] = '}';
+  buf[off]   = '\0';
+  return off;
+}
 
-  out += "]}";
+bool delta2a_buildScanJson(String& out, size_t maxPoints) {
+  if (s_done_count == 0) return false;
+
+  // Копия оборота под spinlock: форматирование занимает миллисекунды, держать
+  // mux на нём нельзя. Буферы статические: HTTP обслуживается единственным
+  // клиентом WebServer из loopTask, реентерабельности нет.
+  static ScanPoint snapPts[MAX_POINTS_PER_REV];
+  static char      snapJson[DELTA2A_SCAN_JSON_MAX];
+  SnapshotMeta meta;
+  portENTER_CRITICAL(&s_snapMux);
+  meta.count = s_done_count;
+  memcpy(snapPts, s_scan_done, meta.count * sizeof(ScanPoint));
+  meta.minMm = s_done_min_mm;
+  meta.maxMm = s_done_max_mm;
+  meta.atMs  = s_done_at_ms;
+  portEXIT_CRITICAL(&s_snapMux);
+
+  const size_t len = formatScanJson(snapJson, sizeof(snapJson), snapPts, meta, maxPoints);
+  if (len == 0) return false;
+  out = snapJson;   // одно выделение heap на весь ответ
+  return true;
+}
+
+size_t delta2a_formatScanJson(char* buf, size_t bufSize, size_t maxPoints) {
+  if (s_done_count == 0) return 0;
+
+  // ⚠ Только из задачи приёма лидара (ws_stream.cpp): задача - единственный
+  // писатель done-буфера, читать его можно без копии и блокировок
+  SnapshotMeta meta;
+  meta.count = s_done_count;
+  meta.minMm = s_done_min_mm;
+  meta.maxMm = s_done_max_mm;
+  meta.atMs  = s_done_at_ms;
+  return formatScanJson(buf, bufSize, s_scan_done, meta, maxPoints);
+}
+
+bool delta2a_hasNewRevolution() {
+  if (!s_newRev) return false;
+  s_newRev = false;   // флаг одноразовый: сбрасываем при чтении
   return true;
 }

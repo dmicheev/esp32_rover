@@ -17,6 +17,9 @@
 // HTTP сервер
 #define HTTP_PORT 8080
 
+// WebSocket-стрим оборотов лидара (браузер подключается напрямую, минуя Next-прокси)
+#define WS_STREAM_PORT 81
+
 // Точка доступа (если используется AP режим)
 #define AP_SSID "RobotAP"
 #define AP_PASSWORD "12345678"
