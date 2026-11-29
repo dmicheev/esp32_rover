@@ -12,6 +12,7 @@ extern WiFiClass WiFi;
 
 #include "servo.h"
 #include "dcmotor.h"
+#include "delta2a_lidar.h"
 #include "ui.h"
 #include "rwifi.h"
 #include "apiota.h"
@@ -51,6 +52,11 @@ static void applyCorsHeaders() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  // Явно закрываем соединение после ответа: клиент закрывается первым, и у ESP32
+  // не копятся серверные TIME_WAIT (пул lwIP всего 16 PCB, TCP_MSL=60с).
+  // Без этого частые запросы (поллинг радара) исчерпывают пул и соединения
+  // stalled-ятся на TCP-ретрансмиссиях по 2-6 секунд.
+  server.sendHeader("Connection", "close");
 }
 
 static void sendJSONResponse(int code, const String& json) {
@@ -129,6 +135,11 @@ void handleStatus() {
   doc["i2c_error_count"] = pca_getI2cErrorCount();
   doc["i2c_recoveries"] = pca_getI2cRecoveries();
   doc["i2c_max_write_us"] = pca_getI2cMaxWriteUs();
+  // Диагностика лидара Delta-2A
+  doc["lidar_ready"] = delta2a_isReady();
+  doc["lidar_rps"] = delta2a_getSpeedRps();
+  doc["lidar_bytes"] = delta2a_getByteCount();
+  doc["lidar_revolutions"] = delta2a_getRevolutionCount();
 
   sendJsonDoc(doc);
 }
@@ -333,6 +344,43 @@ void handleStopMotors() {
   sendJsonDoc(response);
 }
 
+// ===== API лидара Delta-2A =====
+
+// GET /api/lidar?limit=N - последний завершённый оборот.
+// limit - предел точек в ответе (даунсемплинг на ESP32, 16-800, по умолчанию 720).
+// Обороты приходят с частотой вращения лидара (~5-10/с), опрашивать чаще нет смысла.
+void handleGetLidar() {
+  const int requestedLimit = server.hasArg("limit") ? server.arg("limit").toInt() : 720;
+  int limit = requestedLimit;
+  if (limit < 16)  limit = 16;
+  if (limit > 800) limit = 800;
+  if (limit != requestedLimit) {
+    api_log("GET /api/lidar: limit " + String(requestedLimit) + " clamped to " + String(limit));
+  }
+
+  if (!delta2a_isReady()) {
+    // Линия молчит или первый оборот ещё не собран - отдаём только статистику
+    JsonDocument doc;
+    doc["ready"] = false;
+    doc["bytes_uart"] = delta2a_getByteCount();
+    doc["frames_ok"] = 0;
+    doc["rx_pin"] = delta2a_getRxPin();
+    doc["baud"] = delta2a_getBaud();
+    sendJsonDoc(doc);
+    return;
+  }
+
+  String json;
+  if (!delta2a_buildScanJson(json, (size_t)limit)) {
+    sendError(503, "No lidar scan available yet");
+    return;
+  }
+
+  // Точка облака большая (~10-16 КБ), без лога тела ответа
+  applyCorsHeaders();
+  server.send(200, "application/json", json);
+}
+
 // ===== Маршруты UI =====
 
 void handleRoot() {
@@ -398,6 +446,9 @@ void api_init() {
   server.on("/api/motor", HTTP_GET, handleGetMotors);
   server.on("/api/motor", HTTP_POST, handleSetMotor);
   server.on("/api/motor/stop", HTTP_POST, handleStopMotors);
+
+  // Лидар Delta-2A
+  server.on("/api/lidar", HTTP_GET, handleGetLidar);
 
   // Обработчик неизвестных маршрутов
   server.onNotFound(handleNotFound);

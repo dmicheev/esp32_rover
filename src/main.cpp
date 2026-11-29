@@ -4,6 +4,7 @@
 #include "api.h"
 #include "servo.h"
 #include "dcmotor.h"
+#include "delta2a_lidar.h"
 //#include "lidar.h"
 #include "ui.h"
 
@@ -27,6 +28,7 @@ void setup() {
 
   unsigned long totalStart = millis();
 
+  delta2a_init(); // Лидар Delta-2A: UART1 стартует первым, чтобы не терять байты потока
   ui_init();
   wifi_init();
   api_init();
@@ -42,6 +44,7 @@ void setup() {
 }
 
 void loop() {
+  delta2a_loop(); // Чтение потока лидара: каждый кадр ~150 байт, читать надо часто
   wifi_loop();
   motor_loop();
   servo_loop();
